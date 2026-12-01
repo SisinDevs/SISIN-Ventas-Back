@@ -59,13 +59,16 @@ app.use('/api', asyncRoute(async (req, res, next) => {
     next();
 }));
 
+// soporte = personal de sistemas: todo lo del admin (y queda por encima en la precedencia de Keycloak)
+const isAdmin = (req) => ['admin', 'soporte'].includes(req.session.role);
+
 function requireAuth(req, res, next) {
     if (req.session.user) return next();
     res.status(401).json({ error: 'no autenticado' });
 }
 function requireAdmin(req, res, next) {
     if (!req.session.user) return res.status(401).json({ error: 'no autenticado' });
-    if (req.session.role !== 'admin') return res.status(403).json({ error: 'requiere rol admin' });
+    if (!isAdmin(req)) return res.status(403).json({ error: 'requiere rol admin' });
     next();
 }
 const asyncRoute = (handler) => (req, res, next) => handler(req, res, next).catch(next);
@@ -184,7 +187,7 @@ for (const name of Object.keys(store.RESOURCES)) {
     }));
     app.delete(`/api/${name}/:id`, requireAuth, asyncRoute(async (req, res) => {
         // borrar una empresa arrastra contactos, negocios, servicios y actividades: solo admin
-        if (name === 'companies' && req.session.role !== 'admin') return res.status(403).json({ error: 'solo un admin puede borrar empresas' });
+        if (name === 'companies' && !isAdmin(req)) return res.status(403).json({ error: 'solo un admin puede borrar empresas' });
         res.json({ ok: await store.remove(name, req.params.id) });
     }));
 }
