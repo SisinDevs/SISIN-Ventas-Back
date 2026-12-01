@@ -56,7 +56,8 @@ app.use('/api', asyncRoute(async (req, res, next) => {
     const kc = await keycloak.refresh(s.kcRefresh);
     if (!kc) return next();
     if (kc.rejected) return s.destroy(() => res.status(401).json({ error: 'tu acceso a Ventas fue revocado o venció, volvé a entrar' }));
-    if (kc.role !== s.role) await users.upsertExternal(s.user, kc.role);
+    if (kc.role !== s.role || kc.name !== s.name) await users.upsertExternal(s.user, kc.role, kc.name);
+    s.name = kc.name || s.name;
     Object.assign(s, { role: kc.role, kcRefresh: kc.refreshToken, kcCheckedAt: Date.now() });
     next();
 }));
@@ -93,8 +94,8 @@ app.post('/api/login', asyncRoute(async (req, res) => {
     if (username && password && keycloak.enabled() && keycloak.isDni(username)) {
         const kc = await keycloak.login(String(username), String(password));
         if (kc && !kc.rejected) {
-            await users.upsertExternal(String(username), kc.role);
-            result = { username: String(username), role: kc.role, kc };
+            await users.upsertExternal(String(username), kc.role, kc.name);
+            result = { username: String(username), name: kc.name, role: kc.role, kc };
         }
     }
     if (!result && username && password) result = await users.login(String(username), String(password));
@@ -109,13 +110,14 @@ app.post('/api/login', asyncRoute(async (req, res) => {
         if (err) return res.status(500).json({ error: 'error de sesión' });
         req.session.user = result.username;
         req.session.role = result.role;
+        req.session.name = result.name || null;
         if (result.kc) Object.assign(req.session, { kcRefresh: result.kc.refreshToken, kcCheckedAt: Date.now() });
-        res.json({ ok: true, user: result.username, role: result.role });
+        res.json({ ok: true, user: result.username, name: result.name || null, role: result.role });
     });
 }));
 
 app.post('/api/logout', (req, res) => req.session.destroy(() => res.json({ ok: true })));
-app.get('/api/session', (req, res) => res.json({ user: req.session.user || null, role: req.session.role || null }));
+app.get('/api/session', (req, res) => res.json({ user: req.session.user || null, name: req.session.name || null, role: req.session.role || null }));
 
 app.post('/api/account/password', requireAuth, asyncRoute(async (req, res) => {
     const { current, next } = req.body || {};
@@ -126,8 +128,8 @@ app.post('/api/account/password', requireAuth, asyncRoute(async (req, res) => {
 // --- usuarios (admin) ---
 app.get('/api/users', requireAdmin, asyncRoute(async (req, res) => res.json(await users.list())));
 app.post('/api/users', requireAdmin, asyncRoute(async (req, res) => {
-    const { username, password, role } = req.body || {};
-    await users.create(String(username || ''), String(password || ''), role || 'vendedor');
+    const { username, password, role, name } = req.body || {};
+    await users.create(String(username || ''), String(password || ''), role || 'vendedor', name);
     res.status(201).json({ ok: true });
 }));
 app.delete('/api/users/:username', requireAdmin, asyncRoute(async (req, res) => {
@@ -137,7 +139,7 @@ app.delete('/api/users/:username', requireAdmin, asyncRoute(async (req, res) => 
 }));
 
 // --- datos ---
-app.get('/api/sellers', requireAuth, asyncRoute(async (req, res) => res.json((await users.list()).map((u) => u.username))));
+app.get('/api/sellers', requireAuth, asyncRoute(async (req, res) => res.json((await users.list()).map((u) => ({ username: u.username, name: u.name })))));
 app.get('/api/meta', requireAuth, (req, res) => res.json(store.ENUMS));
 app.get('/api/summary', requireAuth, asyncRoute(async (req, res) => res.json(await store.summary())));
 
