@@ -44,6 +44,8 @@ app.use(session({
     cookie: { httpOnly: true, sameSite: 'lax', secure: process.env.COOKIE_SECURE === 'true', maxAge: COOKIE_MAX_AGE_MS }
 }));
 
+const asyncRoute = (handler) => (req, res, next) => handler(req, res, next).catch(next);
+
 // Sesiones que entraron por Keycloak: cada 5 min se re-valida contra Keycloak, así
 // si RRHH le saca el acceso o le cambia el rol, se aplica sin esperar al logout.
 // Keycloak caído no corta a nadie (se reintenta en el próximo pedido).
@@ -71,7 +73,6 @@ function requireAdmin(req, res, next) {
     if (!isAdmin(req)) return res.status(403).json({ error: 'requiere rol admin' });
     next();
 }
-const asyncRoute = (handler) => (req, res, next) => handler(req, res, next).catch(next);
 
 
 // --- auth (con freno de fuerza bruta: 8 fallos por IP cada 15 min) ---
