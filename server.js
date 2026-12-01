@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 
 const users = require('./lib/users');
+const keycloak = require('./lib/keycloak');
 const store = require('./lib/store');
 const { migrate, pool } = require('./lib/db');
 
@@ -43,6 +44,21 @@ app.use(session({
     cookie: { httpOnly: true, sameSite: 'lax', secure: process.env.COOKIE_SECURE === 'true', maxAge: COOKIE_MAX_AGE_MS }
 }));
 
+// Sesiones que entraron por Keycloak: cada 5 min se re-valida contra Keycloak, así
+// si RRHH le saca el acceso o le cambia el rol, se aplica sin esperar al logout.
+// Keycloak caído no corta a nadie (se reintenta en el próximo pedido).
+const KC_RECHECK_MS = 5 * 60 * 1000;
+app.use('/api', asyncRoute(async (req, res, next) => {
+    const s = req.session;
+    if (!s.user || !s.kcRefresh || Date.now() - s.kcCheckedAt < KC_RECHECK_MS) return next();
+    const kc = await keycloak.refresh(s.kcRefresh);
+    if (!kc) return next();
+    if (kc.rejected) return s.destroy(() => res.status(401).json({ error: 'tu acceso a Ventas fue revocado o venció, volvé a entrar' }));
+    if (kc.role !== s.role) await users.upsertExternal(s.user, kc.role);
+    Object.assign(s, { role: kc.role, kcRefresh: kc.refreshToken, kcCheckedAt: Date.now() });
+    next();
+}));
+
 function requireAuth(req, res, next) {
     if (req.session.user) return next();
     res.status(401).json({ error: 'no autenticado' });
@@ -67,7 +83,17 @@ app.post('/api/login', asyncRoute(async (req, res) => {
         return res.status(429).json({ error: 'demasiados intentos, probá en unos minutos' });
     }
     const { username, password } = req.body || {};
-    const result = username && password ? await users.login(String(username), String(password)) : null;
+    // Un solo form: si lo que se escribió es un DNI, se prueba primero contra Keycloak
+    // (acceso dado desde RRHH); si no tiene acceso o Keycloak está caído, cae al usuario local.
+    let result = null;
+    if (username && password && keycloak.enabled() && keycloak.isDni(username)) {
+        const kc = await keycloak.login(String(username), String(password));
+        if (kc && !kc.rejected) {
+            await users.upsertExternal(String(username), kc.role);
+            result = { username: String(username), role: kc.role, kc };
+        }
+    }
+    if (!result && username && password) result = await users.login(String(username), String(password));
     if (!result) {
         const cur = f && Date.now() - f.first < WINDOW_MS ? f : { first: Date.now(), count: 0 };
         cur.count++;
@@ -79,6 +105,7 @@ app.post('/api/login', asyncRoute(async (req, res) => {
         if (err) return res.status(500).json({ error: 'error de sesión' });
         req.session.user = result.username;
         req.session.role = result.role;
+        if (result.kc) Object.assign(req.session, { kcRefresh: result.kc.refreshToken, kcCheckedAt: Date.now() });
         res.json({ ok: true, user: result.username, role: result.role });
     });
 }));
